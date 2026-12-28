@@ -150,7 +150,7 @@ class BackgroundModel(eqx.Module):
     def __call__(
         self, Delt_Neff_init=0., T_start=const.T_start, 
         T_end=const.T_end,  me=const.me, rtol=None, atol=None,
-        solver=None,
+        solver=None, rho_fluid_init=0., w_fluid=1/3,
     ): 
         """ Calculate thermodynamics given an initial :math:`\\Delta N_\\mathrm{eff}`.
 
@@ -171,6 +171,13 @@ class BackgroundModel(eqx.Module):
             or Diffrax ODE solver to use.  Set these during initialization.  For 
             now, these override the model's values for this call, but will trigger
             recompilation.
+        rho_fluid_init : float, optional
+            Energy density in MeV^4, at `T_start`, of a component that only 
+            gravitates, such as dark energy with a share of the early universe. 
+            It is part of the extra species returned, but not of N_eff. 
+            Default is 0.
+        w_fluid : float, optional
+            Its equation of state, a constant. Default is 1/3.
 
         Returns
         -------
@@ -224,7 +231,7 @@ class BackgroundModel(eqx.Module):
             if self.modax_background is None:
                 raise ValueError("pass solver='modax' to BackgroundModel(...), not to its call")
             lna_vec, t_vec, T_EM_vec, T_nu_vec = self.modax_background(
-                rho_extra_init, T_start, T_end, t0, self.n_out, me,
+                rho_extra_init, rho_fluid_init, w_fluid, T_start, T_end, t0, self.n_out, me,
                 dict(LO=self.LO, NLO=self.NLO, QED=self.QED),
                 dict(decoupled=self.decoupled, use_FD=self.use_FD, collision_me=self.collision_me),
                 rtol, atol, self.max_steps
@@ -234,7 +241,7 @@ class BackgroundModel(eqx.Module):
                 return y[1] < T_end
             
             sol = diffeqsolve(
-                ODETerm(self.dY), solver, args=(lna_init, rho_extra_init, me),
+                ODETerm(self.dY), solver, args=(lna_init, rho_extra_init, me, rho_fluid_init, w_fluid),
                 t0 = t0, t1=jnp.inf, dt0=None, y0=Y0, 
                 saveat=SaveAt(t0=True, t1=True, dense=True), event=Event(T_EM_check),
                 stepsize_controller=PIDController(
@@ -257,6 +264,7 @@ class BackgroundModel(eqx.Module):
         
         # Trivial relation between rho_extra and a. 
         rho_extra_vec = rho_extra_init * (jnp.exp(lna_init)**4 / a_vec**4)
+        rho_fluid_vec = rho_fluid_init * jnp.exp(3 * (1 + w_fluid) * (lna_init - lna_vec))
 
         # Rescale a so that the present day CMB temperature is correct.
         final_a = const.T0CMB / T_EM_vec[-1]
@@ -276,7 +284,7 @@ class BackgroundModel(eqx.Module):
 
         return (
             t_vec, a_vec, rho_g_vec, rho_nu_vec, 
-            rho_extra_vec, P_extra_vec, Neff_vec
+            rho_extra_vec + rho_fluid_vec, P_extra_vec + w_fluid * rho_fluid_vec, Neff_vec
         )
     
     @eqx.filter_jit
@@ -290,7 +298,8 @@ class BackgroundModel(eqx.Module):
         Y : tuple of floats
             The values of :math:`\\log a`, :math:`T_\\gamma` and :math:`T_\\nu`. 
         args : tuple of floats
-            The initial value of :math:`\\log a`, and the initial energy density in MeV^4 of the extra inert relativistic species.
+            The initial value of :math:`\\log a`, the initial energy density in MeV^4 of the extra inert relativistic species, 
+            the electron mass, and the initial energy density and the equation of state of the fluid.
 
         Returns
         -------
@@ -298,7 +307,7 @@ class BackgroundModel(eqx.Module):
         """
 
         lna, T_g, T_nu = Y
-        lna_init, rho_extra_init, me = args
+        lna_init, rho_extra_init, me, rho_fluid_init, w_fluid = args
 
         rho_EM = thermo.rho_EM_std(T_g, me=me, LO=self.LO, NLO=self.NLO, QED=self.QED)
         rho_plus_p_EM = thermo.rho_plus_p_EM_std(T_g, me=me, LO=self.LO, NLO=self.NLO, QED=self.QED)
@@ -309,6 +318,7 @@ class BackgroundModel(eqx.Module):
         drho_nu_dT_nu = 3*thermo.drho_nue_dT_nue_std(T_nu)
 
         rho_extra = rho_extra_init * jnp.exp(lna_init)**4 / jnp.exp(lna)**4 
+        rho_extra += rho_fluid_init * jnp.exp(3 * (1 + w_fluid) * (lna_init - lna))
 
         H = thermo.Hubble(rho_EM + rho_nu + rho_extra)
 

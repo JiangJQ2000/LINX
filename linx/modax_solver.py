@@ -84,16 +84,18 @@ class ModaxBackground:
 
     def __init__(self):
         """Write the right-hand side. The row p is H at 1 MeV^4, rho_nu / T_nu^4, the
-        initial rho_extra, the middle and half the range of ln(T_gamma), and the five series."""
+        initial rho_extra, the middle and half the range of ln(T_gamma), the initial density
+        and 3 (1 + w) of the fluid, and the five series."""
         _require_modax()
         names = ['rho', 'rho_plus_p', 'drho', 'annihilation', 'scattering']
         self.rhs = _compile('rhs(y, s, p)', [
             'x = -s',
             'z, w = y[2], (x - p[3]) / p[4]',
-            *(line for i, name in enumerate(names) for line in _series_source(name, 5 + i * N_THERMO, N_THERMO, 'w')),
+            *(line for i, name in enumerate(names) for line in _series_source(name, 7 + i * N_THERMO, N_THERMO, 'w')),
             'T = math.exp(x)',
             'z4 = z * z * z * z',
-            'H = p[0] * T * T * math.sqrt(rho + p[1] * z4 + p[2] * math.exp(-4. * (y[0] + x)))',
+            'extra = p[2] * math.exp(-4. * (y[0] + x)) + p[5] * math.exp(-p[6] * y[0] - 4. * x)',
+            'H = p[0] * T * T * math.sqrt(rho + p[1] * z4 + extra)',
             # Energy that electrons give to neutrinos, over T^4
             'C = T * T * T * T * T * (annihilation * (1. - z4 * z4 * z) + scattering * z4 * (1. - z))',
             'rate = (3. * H * rho_plus_p + C) / drho',  # -dln(T)/dt
@@ -102,7 +104,7 @@ class ModaxBackground:
         ], {'math': math})
 
     def __call__(
-        self, rho_extra_init, T_start, T_end, t_start, n_out, me, thermo_options, collision_options,
+        self, rho_extra_init, rho_fluid_init, w_fluid, T_start, T_end, t_start, n_out, me, thermo_options, collision_options,
         rtol, atol, max_steps
     ):
         """
@@ -112,6 +114,8 @@ class ModaxBackground:
         ----------
         rho_extra_init : float
             Initial energy density of the extra radiation in MeV^4.
+        rho_fluid_init, w_fluid : float
+            Initial energy density of the fluid in MeV^4 and its equation of state.
         T_start, T_end : float
             EM temperatures in MeV.
         t_start : float
@@ -158,7 +162,9 @@ class ModaxBackground:
         series = to_series @ jax.vmap(functions)(jnp.exp(middle + half * nodes))
         rho_nu = 3. * thermo.rho_nue_std(1.)
         row = jnp.concatenate([
-            jnp.stack([jnp.asarray(v, float) for v in (thermo.Hubble(1.), rho_nu, rho_extra_init, middle, half)]),
+            jnp.stack([jnp.asarray(v, float) for v in (
+                thermo.Hubble(1.), rho_nu, rho_extra_init, middle, half, rho_fluid_init, 3. * (1. + w_fluid)
+            )]),
             series.T.ravel()
         ])
         x = jnp.linspace(start, end, n_out)

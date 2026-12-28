@@ -14,6 +14,7 @@ sys.path.append(file_dir+'/..')
  
 from linx.background import BackgroundModel
 from linx.abundances import AbundanceModel
+import linx.const as const
 import linx.nuclear as nucl
 
 
@@ -96,6 +97,35 @@ def test_modax_background(modax):
                 np.log(ours[k][i])[inside], np.interp(x[inside], x_ref, np.log(theirs[k][i])),
                 rtol=0., atol=2e-5
             )
+
+
+RHO_PER_NEFF = (7/8) * (4/11)**(4/3) * np.pi**2 / 15 * const.T_start**4
+"""Initial energy density of Delt_Neff_init = 1, in MeV^4."""
+
+
+def check_fluid(background, rtol):
+    """A fluid with w = 1/3 is extra radiation outside of N_eff, and one with another w dilutes as it should."""
+    radiation, fluid = background(0.3), background(0., rho_fluid_init=0.3 * RHO_PER_NEFF)
+    for k in range(6):
+        assert np.allclose(fluid[k], radiation[k], rtol=rtol)
+    assert np.isclose(fluid[6][-1], background(0.)[6][-1], rtol=0., atol=1e-3)
+
+    _, a_vec, _, _, rho, P, _ = background(0., rho_fluid_init=0.3 * RHO_PER_NEFF, w_fluid=0.2)
+    assert np.allclose(rho, 0.3 * RHO_PER_NEFF * (a_vec[0] / a_vec)**3.6, rtol=1e-5)
+    assert np.allclose(P, 0.2 * rho, rtol=1e-5)
+
+
+def test_fluid():
+    check_fluid(BackgroundModel(), 2e-5)
+
+
+def test_modax_fluid(modax):
+    check_fluid(BackgroundModel(solver='modax'), 1e-5)
+    fluid = dict(rho_fluid_init=2. * RHO_PER_NEFF, w_fluid=0.2)
+    ours, theirs = (BackgroundModel(**options)(0., **fluid) for options in (dict(solver='modax'), dict(n_out=4096)))
+    x, x_ref = -np.log(ours[2]), -np.log(theirs[2])
+    for k in (0, 1, 3):
+        assert np.allclose(np.log(ours[k])[1:-1], np.interp(x[1:-1], x_ref, np.log(theirs[k])), rtol=0., atol=2e-5)
 
 
 def yields(background, abundances):
